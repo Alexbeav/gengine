@@ -47,7 +47,7 @@ void RaycastTool::Render(bool& toolActive)
     if(!toolActive) { return; }
 
     // Sets the default size of the window on first open.
-    ImGui::SetNextWindowSize(ImVec2(430, 450), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(430 * ImGui::GetFontSize() / 13.0f, 450 * ImGui::GetFontSize() / 13.0f), ImGuiCond_FirstUseEver);
 
     // Begin the window. Early out if collapsed.
     if(ImGui::Begin("Raycasts", &toolActive))

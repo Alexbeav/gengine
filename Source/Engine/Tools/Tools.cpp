@@ -4,8 +4,10 @@
 #include <imgui_impl_sdl.h>
 
 #include "GAPI.h"
+#include "GKPrefs.h"
 #include "InputManager.h"
 #include "SceneManager.h"
+#include "UIUtil.h"
 
 #include "AssetsTool.h"
 #include "HierarchyTool.h"
@@ -31,6 +33,38 @@ namespace
     AssetsTool assets;
     RaycastTool raycasts;
     SettingsTool settings;
+
+    // The scale currently applied to the tools' fonts and style. Zero until the first frame applies one.
+    float appliedScale = 0.0f;
+
+    float CalculateScale()
+    {
+        // Follow the same preferences as the game's own UI, so tools (including the settings menu) stay readable at high resolutions.
+        // Always use an integer scale: the default font is a pixel font and blurs at fractional sizes.
+        if(!Prefs::ScaleUIAtHighResolutions()) { return 1.0f; }
+        return UI::GetScaleFactor(Prefs::GetMinimumScaleUIHeight(), true, Prefs::GetUIScalingBias());
+    }
+
+    void RefreshScale()
+    {
+        float scale = CalculateScale();
+        if(scale == appliedScale) { return; }
+        appliedScale = scale;
+
+        // Rebuild the default font at the scaled size, so text stays sharp rather than being stretched.
+        ImGuiIO& io = ImGui::GetIO();
+        io.Fonts->Clear();
+        ImFontConfig fontConfig;
+        fontConfig.SizePixels = 13.0f * scale;
+        io.Fonts->AddFontDefault(&fontConfig);
+        GAPI::Get()->ImGuiRebuildFontTexture();
+
+        // Scale padding, spacing, rounding, etc. from a fresh style, so repeated scale changes don't compound.
+        ImGuiStyle& style = ImGui::GetStyle();
+        style = ImGuiStyle();
+        ImGui::StyleColorsDark(&style);
+        style.ScaleAllSizes(scale);
+    }
 }
 
 void Tools::Init()
@@ -82,6 +116,10 @@ void Tools::Render()
 
     // Start a new frame.
     GAPI::Get()->ImGuiNewFrame();
+
+    // Match the tools' scale to the current resolution and UI preferences.
+    // This comes after the graphics backend's new frame (which creates its font texture on the first frame), so rebuilding replaces that texture rather than leaking it.
+    RefreshScale();
     ImGui_ImplSDL2_NewFrame();
     ImGui::NewFrame();
 

@@ -14,7 +14,7 @@ void HierarchyTool::Render(bool& toolActive)
     if(!toolActive) { return; }
 
     // Sets the default size of the hierarchy window on first open.
-    ImGui::SetNextWindowSize(ImVec2(430, 450), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(430 * ImGui::GetFontSize() / 13.0f, 450 * ImGui::GetFontSize() / 13.0f), ImGuiCond_FirstUseEver);
 
     // Begin the hierarchy window. Early out if collapsed.
     if(!ImGui::Begin("Scene Hierarchy", &toolActive))
@@ -24,7 +24,7 @@ void HierarchyTool::Render(bool& toolActive)
     }
 
     // Adds some extra padding around the edges.
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2, 2));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2 * ImGui::GetFontSize() / 13.0f, 2 * ImGui::GetFontSize() / 13.0f));
 
     // Figure out half size of window, since we will put hierarchy on left and properties on right (for now).
     ImGuiStyle& style = ImGui::GetStyle();
