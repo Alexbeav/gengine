@@ -31,6 +31,7 @@ class PersistState;
     #define PREF_SCREEN_WIDTH "Screen Width"
     #define PREF_SCREEN_HEIGHT "Screen Height"
     #define PREF_FULLSCREEN "Full Screen"
+    #define PREF_FULLSCREEN_MODE "Full Screen Mode"
     #define PREF_MONITOR "Monitor"
     #define PREF_WINDOW_X "Start X"
     #define PREF_WINDOW_Y "Start Y"

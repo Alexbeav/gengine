@@ -23,6 +23,44 @@ namespace Window
     // Indexed by [displayIndex][resolutionIndex].
     std::vector<std::vector<Resolution>> supportedResolutions;
 
+    // In borderless fullscreen, the only resolution offered is the desktop resolution of the window's display.
+    std::vector<Resolution> borderlessResolutions;
+
+    // Height reserved for the window's title bar when deciding whether a windowed resolution fits on screen.
+    // "32" is kind of arbitrary, but is the height of the Windows title bar.
+    const int kTitleBarHeight = 32;
+
+    bool UseBorderlessFullscreen()
+    {
+        // Borderless ("fullscreen desktop") is the default: it doesn't change the monitor's display mode, so alt-tabbing and multi-monitor setups behave.
+        // Exclusive fullscreen remains available by setting this preference to "Exclusive".
+        std::string mode = gSaveManager.GetPrefs()->GetString(PREFS_ENGINE, PREF_FULLSCREEN_MODE, "Borderless");
+        return !StringUtil::EqualsIgnoreCase(mode, "Exclusive");
+    }
+
+    Resolution GetDesktopResolution(int displayIndex)
+    {
+        SDL_DisplayMode mode;
+        Resolution res;
+        if(SDL_GetDesktopDisplayMode(displayIndex, &mode) == 0)
+        {
+            res.width = static_cast<uint32_t>(mode.w);
+            res.height = static_cast<uint32_t>(mode.h);
+        }
+        return res;
+    }
+
+    bool FitsInWindowOnDisplay(const Resolution& res, int displayIndex)
+    {
+        // A windowed resolution should fit, with its title bar, in the display's usable area (which excludes things like the taskbar).
+        SDL_Rect usable;
+        if(SDL_GetDisplayUsableBounds(displayIndex, &usable) != 0)
+        {
+            return true;
+        }
+        return static_cast<int>(res.width) <= usable.w && static_cast<int>(res.height) + kTitleBarHeight <= usable.h;
+    }
+
     int ResolutionHash(const Resolution& res)
     {
         // Not a great hash...but it does the trick.
@@ -94,6 +132,20 @@ namespace Window
                     if(res.width <= desktopDisplayMode.w && res.height <= desktopDisplayMode.h)
                     {
                         resolutions[ResolutionHash(res)] = res;
+                    }
+                }
+
+                // A window that doesn't fit on screen (with its title bar) ends up partly off-screen.
+                // Don't offer those sizes in windowed mode; the full desktop size is what borderless fullscreen is for.
+                for(auto it = resolutions.begin(); it != resolutions.end();)
+                {
+                    if(resolutions.size() > 1 && !FitsInWindowOnDisplay(it->second, i))
+                    {
+                        it = resolutions.erase(it);
+                    }
+                    else
+                    {
+                        ++it;
                     }
                 }
             }
@@ -182,9 +234,7 @@ namespace Window
         // To alleviate the problem, we should try to keep the title bar on-screen.
 
         // See if the y-position is off-screen at the top. If so, nudge the window down.
-        // "32" is kind of arbitrary, but is the height of the Windows title bar.
         //TODO: May be able to use SDL_GetWindowBordersSize to get the title bar size from the OS?
-        const int kTitleBarHeight = 32;
         int x;
         int y;
         SDL_GetWindowPosition(window, &x, &y);
@@ -223,7 +273,25 @@ void Window::Create(const char* title)
     Uint32 flags = 0;
     if(fullscreen)
     {
-        flags |= SDL_WINDOW_FULLSCREEN;
+        if(UseBorderlessFullscreen())
+        {
+            // Borderless fullscreen always covers the whole display at its desktop resolution.
+            // Center on the display the window was last on, so the game opens on the expected monitor.
+            int displayIndex = gSaveManager.GetPrefs()->GetInt(PREFS_ENGINE, PREF_MONITOR, 0);
+            if(displayIndex < 0 || displayIndex >= SDL_GetNumVideoDisplays()) { displayIndex = 0; }
+            xPos = SDL_WINDOWPOS_CENTERED_DISPLAY(displayIndex);
+            yPos = SDL_WINDOWPOS_CENTERED_DISPLAY(displayIndex);
+            Resolution desktop = GetDesktopResolution(displayIndex);
+            if(desktop.width > 0 && desktop.height > 0)
+            {
+                currentResolution = desktop;
+            }
+            flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+        }
+        else
+        {
+            flags |= SDL_WINDOW_FULLSCREEN;
+        }
     }
 
     // These flags are just about the only thing tying window creation to specific graphics APIs.
@@ -251,6 +319,7 @@ void Window::Create(const char* title, int x, int y, int w, int h, Uint32 flags)
     }
 
     // This is good a time as any to query and store available resolutions.
+    // SDL_WINDOW_FULLSCREEN_DESKTOP includes the SDL_WINDOW_FULLSCREEN bit, so this covers both fullscreen modes.
     DetectSupportedResolutions((flags & SDL_WINDOW_FULLSCREEN) != 0);
 
     // Create the window.
@@ -260,6 +329,20 @@ void Window::Create(const char* title, int x, int y, int w, int h, Uint32 flags)
         LOG_FATAL("Failed to create SDL window! Error: %s\n", SDL_GetError());
     }
     //DumpVideoInfo(window);
+
+    // A windowed size saved by an earlier version (or set in the prefs file) may not fit on this screen.
+    // Shrink it to the largest size that does, so the window doesn't extend past the screen edges.
+    if((flags & SDL_WINDOW_FULLSCREEN) == 0)
+    {
+        int displayIndex = SDL_GetWindowDisplayIndex(window);
+        if(!FitsInWindowOnDisplay(currentResolution, displayIndex) &&
+           displayIndex >= 0 && displayIndex < static_cast<int>(supportedResolutions.size()) && !supportedResolutions[displayIndex].empty())
+        {
+            currentResolution = supportedResolutions[displayIndex].back();
+            SDL_SetWindowSize(window, currentResolution.width, currentResolution.height);
+            SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED_DISPLAY(displayIndex), SDL_WINDOWPOS_CENTERED_DISPLAY(displayIndex));
+        }
+    }
 
     // Make sure window is in a sane position.
     PositionWindowSanely();
@@ -283,6 +366,45 @@ SDL_Window* Window::Get()
 
 void Window::SetFullscreen(bool fullscreen)
 {
+    if(UseBorderlessFullscreen())
+    {
+        if(fullscreen)
+        {
+            // Cover the current display at its desktop resolution, without changing the display mode.
+            SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP);
+            Resolution desktop = GetDesktopResolution(SDL_GetWindowDisplayIndex(window));
+            if(desktop.width > 0 && desktop.height > 0)
+            {
+                currentResolution = desktop;
+            }
+        }
+        else
+        {
+            // Return to the windowed size from preferences, shrunk if needed so the window fits on screen.
+            SDL_SetWindowFullscreen(window, 0);
+            Resolution windowed;
+            windowed.width = gSaveManager.GetPrefs()->GetInt(PREFS_ENGINE, PREF_SCREEN_WIDTH, kDefaultWidth);
+            windowed.height = gSaveManager.GetPrefs()->GetInt(PREFS_ENGINE, PREF_SCREEN_HEIGHT, kDefaultHeight);
+            int displayIndex = SDL_GetWindowDisplayIndex(window);
+            if(!FitsInWindowOnDisplay(windowed, displayIndex))
+            {
+                DetectSupportedResolutions(false);
+                if(displayIndex >= 0 && displayIndex < static_cast<int>(supportedResolutions.size()) && !supportedResolutions[displayIndex].empty())
+                {
+                    windowed = supportedResolutions[displayIndex].back();
+                }
+            }
+            currentResolution = windowed;
+            SDL_SetWindowSize(window, windowed.width, windowed.height);
+            SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED_DISPLAY(displayIndex), SDL_WINDOWPOS_CENTERED_DISPLAY(displayIndex));
+        }
+
+        gSaveManager.GetPrefs()->Set(PREFS_ENGINE, PREF_FULLSCREEN, fullscreen);
+        DetectSupportedResolutions(fullscreen);
+        PositionWindowSanely();
+        return;
+    }
+
     // Change display mode.
     SDL_SetWindowFullscreen(window, fullscreen ? SDL_WINDOW_FULLSCREEN : 0);
 
@@ -325,6 +447,14 @@ Window::Mode Window::GetFullscreenMode()
 
 const std::vector<Window::Resolution>& Window::GetResolutions()
 {
+    // In borderless fullscreen, the window always matches the desktop, so that's the only resolution on offer.
+    if(GetFullscreenMode() == Mode::FullscreenDesktop)
+    {
+        borderlessResolutions.clear();
+        borderlessResolutions.push_back(currentResolution);
+        return borderlessResolutions;
+    }
+
     int displayIndex = SDL_GetWindowDisplayIndex(window);
     return supportedResolutions[displayIndex];
 }
@@ -336,6 +466,18 @@ const Window::Resolution& Window::GetResolution()
 
 void Window::SetResolution(const Resolution& resolution)
 {
+    // In borderless fullscreen, the window covers the display at its desktop resolution; it can't be resized.
+    // Keep the saved (windowed) resolution preference as is, so leaving fullscreen restores it.
+    if(GetFullscreenMode() == Mode::FullscreenDesktop)
+    {
+        Resolution desktop = GetDesktopResolution(SDL_GetWindowDisplayIndex(window));
+        if(desktop.width > 0 && desktop.height > 0)
+        {
+            currentResolution = desktop;
+        }
+        return;
+    }
+
     int width = static_cast<int>(resolution.width);
     int height = static_cast<int>(resolution.height);
 
